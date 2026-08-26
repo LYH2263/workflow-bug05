@@ -2,12 +2,17 @@ package workflow
 
 import (
 	"context"
-	"runtime"
 
 	"github.com/LYH2263/go-workflow/internal/engine"
 )
 
 // Compile validates and stores a workflow DAG on the engine.
+//
+// The compiled result and the Compiled counter are published together under
+// e.mu so that a concurrent Run or Describe never observes a half-published
+// state (compiled cleared while Compiled has already incremented). The DAG
+// is compiled by the orchestrator before taking the lock; only the publish
+// of the shared field and the counter are serialized.
 func (e *Engine) Compile(ctx context.Context, wf *Workflow) error {
 	if e.closed.Load() {
 		return ErrClosed
@@ -24,12 +29,8 @@ func (e *Engine) Compile(ctx context.Context, wf *Workflow) error {
 		return err
 	}
 	compiled := &CompiledWorkflow{ID: result.ID, Order: append([]string(nil), result.Order...)}
-	e.compiled = nil
-	for i := 0; i < 8; i++ {
-		runtime.Gosched()
-	}
-	e.compiled = compiled
 	e.mu.Lock()
+	e.compiled = compiled
 	e.stats.Compiled++
 	e.mu.Unlock()
 	return nil

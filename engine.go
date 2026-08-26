@@ -1,6 +1,8 @@
 package workflow
 
 import (
+	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 
@@ -54,7 +56,42 @@ func (e *Engine) Orchestrator() *engine.Orchestrator {
 }
 
 func (e *Engine) currentCompiled() *CompiledWorkflow {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
 	return e.compiled
+}
+
+// ensureCompiledLocked returns the compiled DAG for wf, compiling it first if
+// no matching compiled workflow is present. It holds e.mu for the compare and
+// (if needed) delegates to Compile which re-acquires e.mu to publish the
+// result and bump the Compiled counter atomically. Returns nil only if a
+// fresh compile was required and failed.
+func (e *Engine) ensureCompiledLocked(ctx context.Context, wf *Workflow) *CompiledWorkflow {
+	e.mu.RLock()
+	compiled := e.compiled
+	e.mu.RUnlock()
+	if compiled != nil && compiled.ID == wf.ID {
+		return compiled
+	}
+	if err := e.Compile(ctx, wf); err != nil {
+		return nil
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.compiled
+}
+
+// startRun allocates a unique run id derived from the Started counter and
+// registers the initial RunState. The id is minted under e.mu so that two
+// concurrent Run calls can never collide on the same run id.
+func (e *Engine) startRun(wf *Workflow) (string, *RunState) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.stats.Started++
+	runID := fmt.Sprintf("run-%s-%d", wf.ID, e.stats.Started)
+	st := &RunState{RunID: runID, WorkflowID: wf.ID, Status: StatusRunning}
+	e.runs[runID] = st
+	return runID, st
 }
 
 func (e *Engine) getRun(runID string) *RunState {

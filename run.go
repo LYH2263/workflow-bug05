@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 )
 
 // Run executes a compiled workflow DAG with checkpointing after each step.
@@ -16,17 +15,12 @@ func (e *Engine) Run(ctx context.Context, wf *Workflow) (*RunResult, error) {
 	if wf == nil || wf.ID == "" {
 		return nil, ErrEmptyWorkflow
 	}
-	compiled := e.compiled
-	if compiled == nil || compiled.ID != wf.ID {
-		if err := e.Compile(ctx, wf); err != nil {
-			return nil, err
-		}
-		compiled = e.compiled
+	compiled := e.ensureCompiledLocked(ctx, wf)
+	if compiled == nil {
+		return nil, ErrNotCompiled
 	}
-	runID := fmt.Sprintf("run-%s-%d", wf.ID, e.stats.Started+1)
 	in := workflowToInput(wf)
-	st := &RunState{RunID: runID, WorkflowID: wf.ID, Status: StatusRunning}
-	e.putRun(st)
+	runID, st := e.startRun(wf)
 	out, err := e.orch.Run(ctx, runID, in)
 	if err != nil {
 		return nil, err
@@ -37,7 +31,6 @@ func (e *Engine) Run(ctx context.Context, wf *Workflow) (*RunResult, error) {
 	st.CurrentStep = out.CurrentStep
 	e.putRun(st)
 	e.mu.Lock()
-	e.stats.Started++
 	e.stats.Checkpoints += int64(out.CheckpointCount)
 	e.mu.Unlock()
 	return &RunResult{
